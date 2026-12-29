@@ -9,6 +9,32 @@
     var m = /[#&?]g=([^&]+)/.exec(h || '');
     return m && GUID.test(decodeURIComponent(m[1])) ? decodeURIComponent(m[1]).toLowerCase() : null;
   }
+  function parseRitten(h) {                     // versie 190: '#g=..&r=<loop>:<lijn>.<rit>.<min>_..~<loop>:..' -> [{loop, ritten:[{lijn, rit, min}]}]; [] als er niets (geldigs) staat
+    var m = /[#&?]r=([^&]*)/.exec(h || ''), uit = [];
+    if (!m) return uit;
+    var tekst; try { tekst = decodeURIComponent(m[1]); } catch (e) { return uit; }
+    tekst.split('~').forEach(function (deel) {
+      var i = deel.indexOf(':'); if (i < 0) return;
+      var ritten = [];
+      deel.slice(i + 1).split('_').forEach(function (e) {
+        var p = e.split('.');
+        if (p.length === 3 && /^\d{1,5}$/.test(p[0]) && /^\d{1,4}$/.test(p[1])) ritten.push({ lijn: p[0], rit: p[1], min: /^\d{1,4}$/.test(p[2]) ? parseInt(p[2], 10) : null });
+      });
+      if (ritten.length) uit.push({ loop: deel.slice(0, i).replace(/[^0-9A-Za-z-]/g, ''), ritten: ritten });
+    });
+    return uit;
+  }
+  function platteRitten(groepen) {              // alle ritten achter elkaar, in de volgorde van de lopen
+    var uit = []; (groepen || []).forEach(function (g) { g.ritten.forEach(function (r) { uit.push({ loop: g.loop, lijn: r.lijn, rit: r.rit, min: r.min }); }); }); return uit;
+  }
+  function ritTekst(r) {                        // '4160 - rit 12 (06:12)'
+    return r.lijn + ' - rit ' + r.rit + (r.min == null ? '' : ' (' + pad(Math.floor(r.min / 60) % 24) + ':' + pad(r.min % 60) + ')');
+  }
+  function sorteerOpRitten(rijen, vlak) {       // rijen in de volgorde van de ritten van de dienst; zelf getypte (onbekende) ritten achteraan, in hun eigen volgorde
+    var idx = {}; (vlak || []).forEach(function (r, i) { if (!(r.lijn + '|' + r.rit in idx)) idx[r.lijn + '|' + r.rit] = i; });
+    return rijen.map(function (r, i) { var k = String(r.lijn || '').trim() + '|' + String(r.rit || '').trim(); return { r: r, a: k in idx ? idx[k] : 100000, i: i }; })
+      .sort(function (x, y) { return x.a - y.a || x.i - y.i; }).map(function (x) { return x.r; });
+  }
   function b64url(str) {                        // UTF-8 -> base64url
     var bytes = typeof Buffer !== 'undefined' ? Buffer.from(str, 'utf8').toString('base64') : btoa(unescape(encodeURIComponent(str)));
     return bytes.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
@@ -83,7 +109,7 @@
   }
 
   var api = { parseHash: parseHash, b64url: b64url, unb64url: unb64url, leegState: leegState, isOk: isOk, bouwInhoud: bouwInhoud, bouwPayload: bouwPayload, samenvatting: samenvatting, maakMail: maakMail,
-              leesPayload: leesPayload, magOngedaan: magOngedaan, datum: datum, tijdstip: tijdstip, nl: nl, KOLOM: KOLOM };
+              leesPayload: leesPayload, magOngedaan: magOngedaan, parseRitten: parseRitten, platteRitten: platteRitten, ritTekst: ritTekst, sorteerOpRitten: sorteerOpRitten, datum: datum, tijdstip: tijdstip, nl: nl, KOLOM: KOLOM };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   root.DV = api;
 
@@ -91,6 +117,7 @@
   if (typeof document === 'undefined') return;
   var C = root.CONFIG || { mail: '', retibo: [], radio: [], redenen: [], plaatsen: [] };
   var guid = parseHash(location.hash);
+  var RITGROEPEN = parseRitten(location.hash), RITTEN = platteRitten(RITGROEPEN);      // versie 190: de ritten van jouw dienst (zitten in de link)
   var app = document.getElementById('app'), sub = document.getElementById('sub');
   var SLEUTEL = 'dagverslag:' + (guid || 'geen');
   function laad() { try { return JSON.parse(localStorage.getItem(SLEUTEL) || '{}'); } catch (e) { return {}; } }
@@ -146,6 +173,24 @@
       });
     }
     teken(); doos.appendChild(lijst);
+    if (RITTEN.length) {                        // versie 190: kies een rit uit je dienst (in de volgorde van de lopen) in plaats van lijn en rit te typen
+      var kies = el('select', { change: function () {
+        if (kies.value === '') return;
+        var x = RITTEN[parseInt(kies.value, 10)];
+        if (x && !s[sleutel].some(function (r) { return String(r.lijn).trim() === x.lijn && String(r.rit).trim() === x.rit; })) {
+          var r = {}; velden.forEach(function (v) { r[v] = ''; }); r.lijn = x.lijn; r.rit = x.rit;
+          s[sleutel].push(r); s[sleutel] = sorteerOpRitten(s[sleutel], RITTEN); bewaar(st); teken();
+        }
+        kies.value = '';
+      } }, [el('option', { value: '', tekst: '+ Rit uit mijn dienst kiezen' })]);
+      var n = 0;
+      RITGROEPEN.forEach(function (g) {
+        var og = el('optgroup', { label: g.loop ? 'Loop ' + g.loop : 'Ritten' });
+        g.ritten.forEach(function (r) { og.appendChild(el('option', { value: String(n), tekst: ritTekst(r) })); n++; });
+        kies.appendChild(og);
+      });
+      doos.appendChild(el('div', {}, [kies]));
+    }
     doos.appendChild(knop('+ Rij toevoegen', 'klein licht', function () { var r = {}; velden.forEach(function (v) { r[v] = ''; }); s[sleutel].push(r); bewaar(st); teken(); }));
     return doos;
   }
