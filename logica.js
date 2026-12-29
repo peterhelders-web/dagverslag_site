@@ -1,0 +1,201 @@
+/* Dagverslag voor chauffeurs (versie 188). Geen persoonlijke gegevens in de link: alleen een willekeurige sleutel (#g=<guid>). Wie, welke dag, bus en dienst zoekt Busplanning zelf op.
+   Versturen = een mail naar de planner (mailto), zodat er geen server nodig is en het op Android en iPhone werkt. De pure functies onderaan worden ook getest met node. */
+(function (root) {
+  'use strict';
+  var SCHEMA = 'dagverslag-dv-1';
+  var GUID = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
+
+  function parseHash(h) {                       // '#g=<guid>' -> guid of null
+    var m = /[#&?]g=([^&]+)/.exec(h || '');
+    return m && GUID.test(decodeURIComponent(m[1])) ? decodeURIComponent(m[1]).toLowerCase() : null;
+  }
+  function b64url(str) {                        // UTF-8 -> base64url
+    var bytes = typeof Buffer !== 'undefined' ? Buffer.from(str, 'utf8').toString('base64') : btoa(unescape(encodeURIComponent(str)));
+    return bytes.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  }
+  function unb64url(s) {
+    s = s.replace(/-/g, '+').replace(/_/g, '/'); while (s.length % 4) s += '=';
+    return typeof Buffer !== 'undefined' ? Buffer.from(s, 'base64').toString('utf8') : decodeURIComponent(escape(atob(s)));
+  }
+  function pad(n) { return (n < 10 ? '0' : '') + n; }
+  function datum(d) { return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); }
+  function tijdstip(d) { return datum(d) + 'T' + pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds()); }
+  function nl(d) { return pad(d.getDate()) + '/' + pad(d.getMonth() + 1) + '/' + d.getFullYear(); }
+
+  function leegState() {
+    return { retibo: '', radio: '', defect_opm: '', vertraging_ja: false, vertraging: [], einde_dienst: '', overbezetting: [], afgeschaft: [], aansluitingen: [], panne: '', vervangbus: '', opmerking: '' };
+  }
+  function schoon(rijen, velden) {              // lege rijen weg, tekst getrimd
+    return (rijen || []).map(function (r) { var o = {}, leeg = true; velden.forEach(function (v) { o[v] = String(r[v] == null ? '' : r[v]).trim(); if (o[v]) leeg = false; }); return leeg ? null : o; }).filter(Boolean);
+  }
+  var KOLOM = {
+    vertraging: ['lijn', 'rit', 'min_v', 'min_a', 'plaats', 'reden'], overbezetting: ['lijn', 'rit', 'in_ab', 'laten_staan', 'plaats', 'reden'],
+    afgeschaft: ['lijn', 'rit', 'van', 'tot', 'plaats', 'reden'], aansluitingen: ['lijn', 'rit', 'om', 'met_lijn', 'plaats', 'reden']
+  };
+  function isOk(s) {                            // niets ingevuld = alles OK
+    var p = bouwInhoud(s);
+    return !p.retibo && !p.radio && !p.defect_opm && !p.vertraging.length && !p.einde_dienst && !p.overbezetting.length && !p.afgeschaft.length && !p.aansluitingen.length && !p.panne && !p.opmerking;
+  }
+  function bouwInhoud(s) {
+    return {
+      retibo: s.retibo || '', radio: s.radio || '', defect_opm: String(s.defect_opm || '').trim(),
+      vertraging: s.vertraging_ja === false ? [] : schoon(s.vertraging, KOLOM.vertraging), einde_dienst: s.vertraging_ja === false ? '' : String(s.einde_dienst || '').trim(),
+      overbezetting: schoon(s.overbezetting, KOLOM.overbezetting), afgeschaft: schoon(s.afgeschaft, KOLOM.afgeschaft), aansluitingen: schoon(s.aansluitingen, KOLOM.aansluitingen),
+      panne: String(s.panne || '').trim(), vervangbus: String(s.vervangbus || '').trim(), opmerking: String(s.opmerking || '').trim()
+    };
+  }
+  function bouwPayload(guid, type, s, nu) {     // type: 'ok' | 'rapport' | 'intrekking'
+    var p = { v: 1, schema: SCHEMA, g: guid, t: type, verzonden: tijdstip(nu || new Date()) };
+    if (type === 'rapport') { var i = bouwInhoud(s); for (var k in i) p[k] = i[k]; }
+    return p;
+  }
+  function regels(rijen, velden, namen) {
+    return rijen.map(function (r) { return '  - ' + velden.map(function (v, i) { return r[v] ? namen[i] + ' ' + r[v] : ''; }).filter(Boolean).join(', '); });
+  }
+  function samenvatting(p) {                    // leesbare tekst bovenaan de mail
+    if (p.t === 'ok') return ['Dagverslag: alles OK, geen bijzonderheden.'];
+    if (p.t === 'intrekking') return ['Dagverslag: eerdere melding INGETROKKEN door de chauffeur.'];
+    var t = ['Dagverslag met meldingen.'];
+    if (p.retibo) t.push('ReTiBo: ' + p.retibo);
+    if (p.radio) t.push('Radio: ' + p.radio);
+    if (p.defect_opm) t.push('Opmerking defecten: ' + p.defect_opm);
+    if (p.vertraging && p.vertraging.length) { t.push('Vertragingen:'); t = t.concat(regels(p.vertraging, KOLOM.vertraging, ['lijn', 'rit', 'min bij vertrek', 'min bij aankomst', 'plaats', 'reden'])); }
+    if (p.einde_dienst) t.push('Vertraging bij einde dienst: ' + p.einde_dienst);
+    if (p.overbezetting && p.overbezetting.length) { t.push('Overbezetting:'); t = t.concat(regels(p.overbezetting, KOLOM.overbezetting, ['lijn', 'rit', 'reizigers in AB', 'laten staan', 'plaats', 'reden'])); }
+    if (p.afgeschaft && p.afgeschaft.length) { t.push('Afgeschafte rit:'); t = t.concat(regels(p.afgeschaft, KOLOM.afgeschaft, ['lijn', 'rit', 'van', 'tot', 'plaats', 'reden'])); }
+    if (p.aansluitingen && p.aansluitingen.length) { t.push('Niet verzekerde aansluitingen:'); t = t.concat(regels(p.aansluitingen, KOLOM.aansluitingen, ['lijn', 'rit', 'om', 'met lijn', 'plaats', 'reden'])); }
+    if (p.panne) t.push('Panne voertuig: ' + p.panne + (p.vervangbus ? ' (vervangbus ' + p.vervangbus + ')' : ''));
+    if (p.opmerking) t.push('Opmerkingen: ' + p.opmerking);
+    return t;
+  }
+  function maakMail(config, p) {                // geeft {aan, onderwerp, body, url}
+    var woord = p.t === 'ok' ? 'OK' : (p.t === 'intrekking' ? 'intrekking' : 'melding');
+    var onderwerp = 'Dagverslag ' + woord + ' ' + p.g;
+    var body = samenvatting(p).join('\r\n') + '\r\n\r\n--- Niet wijzigen: dit bericht wordt automatisch verwerkt ---\r\nDV1:' + b64url(JSON.stringify(p)) + ':END\r\n';
+    return { aan: config.mail, onderwerp: onderwerp, body: body, url: 'mailto:' + encodeURIComponent(config.mail || '') + '?subject=' + encodeURIComponent(onderwerp) + '&body=' + encodeURIComponent(body) };
+  }
+  function leesPayload(body) {                  // omgekeerd (zoals Busplanning het doet); null als er niets staat
+    var m = /DV1:([\s\S]*?):END/.exec(body || ''); if (!m) return null;
+    try { return JSON.parse(unb64url(m[1].replace(/\s+/g, ''))); } catch (e) { return null; }
+  }
+  function magOngedaan(verzondenIso, nu) {      // alleen op de dag zelf (de datum van het toestel)
+    return !!verzondenIso && String(verzondenIso).slice(0, 10) === datum(nu || new Date());
+  }
+
+  var api = { parseHash: parseHash, b64url: b64url, unb64url: unb64url, leegState: leegState, isOk: isOk, bouwInhoud: bouwInhoud, bouwPayload: bouwPayload, samenvatting: samenvatting, maakMail: maakMail,
+              leesPayload: leesPayload, magOngedaan: magOngedaan, datum: datum, tijdstip: tijdstip, nl: nl, KOLOM: KOLOM };
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+  root.DV = api;
+
+  /* ------------------------------------------------------------------ scherm (alleen in de browser) */
+  if (typeof document === 'undefined') return;
+  var C = root.CONFIG || { mail: '', retibo: [], radio: [], redenen: [], plaatsen: [] };
+  var guid = parseHash(location.hash);
+  var app = document.getElementById('app'), sub = document.getElementById('sub');
+  var SLEUTEL = 'dagverslag:' + (guid || 'geen');
+  function laad() { try { return JSON.parse(localStorage.getItem(SLEUTEL) || '{}'); } catch (e) { return {}; } }
+  function bewaar(o) { try { localStorage.setItem(SLEUTEL, JSON.stringify(o)); } catch (e) {} }
+  var st = laad(); if (!st.s) st.s = leegState();
+  function el(tag, att, kinderen) {
+    var e = document.createElement(tag); att = att || {};
+    Object.keys(att).forEach(function (k) { if (k === 'tekst') e.textContent = att[k]; else if (k === 'klik') e.addEventListener('click', att[k]); else if (k === 'input') e.addEventListener('input', att[k]); else if (k === 'change') e.addEventListener('change', att[k]); else e.setAttribute(k, att[k]); });
+    (kinderen || []).forEach(function (c) { if (c) e.appendChild(c); }); return e;
+  }
+  function wis() { while (app.firstChild) app.removeChild(app.firstChild); }
+  function toon(k) { wis(); (Array.isArray(k) ? k : [k]).forEach(function (c) { if (c) app.appendChild(c); }); window.scrollTo(0, 0); }
+  function knop(tekst, klas, f) { return el('button', { class: 'knop ' + (klas || ''), tekst: tekst, klik: f, type: 'button' }); }
+  function melding(tekst, soort) { return el('div', { class: 'melding ' + (soort || 'info'), tekst: tekst }); }
+  function opties(lijst, leegTekst) { var o = [el('option', { value: '', tekst: leegTekst || '' })]; lijst.forEach(function (x) { o.push(el('option', { value: x, tekst: x })); }); return o; }
+
+  function startScherm() {
+    sub.textContent = nl(new Date());
+    if (!guid) return toon([melding('Open deze pagina via de link in je agenda (de afspraak van je dienst). Zonder die link weet ik niet voor welke dienst het dagverslag is.', 'let')]);
+    if (st.verstuurd && st.verstuurd.t !== 'intrekking') return klaarScherm();
+    toon([
+      el('div', { class: 'kaart' }, [el('h2', { tekst: 'Dagverslag van vandaag' }), el('p', { class: 'grijs', tekst: 'Reed je zonder problemen of vertraging? Druk dan op de groene knop.' })]),
+      knop('ALLES OK', 'ok', function () { verstuur('ok'); }),
+      knop('Ik heb iets te melden', 'licht', formScherm)
+    ]);
+  }
+  function keuzeBlok(titel, lijst, waarde, zet) {
+    var naam = 'k' + Math.random().toString(36).slice(2), rijen = [];
+    [''].concat(lijst).forEach(function (x) {
+      var i = el('input', { type: 'radio', name: naam, change: function () { zet(x); } }); if ((waarde || '') === x) i.checked = true;
+      rijen.push(el('label', {}, [i, document.createTextNode(x || 'Geen probleem')]));
+    });
+    return el('div', { class: 'kaart keuze' }, [el('h2', { tekst: titel })].concat(rijen));
+  }
+  function rijenBlok(titel, sleutel, velden, kopjes, soorten) {
+    var s = st.s, doos = el('div', { class: 'kaart' }, [el('h2', { tekst: titel })]), lijst = el('div');
+    function teken() {
+      while (lijst.firstChild) lijst.removeChild(lijst.firstChild);
+      s[sleutel].forEach(function (r, i) {
+        var rij = el('div', { class: 'rij' }), twee = el('div', { class: 'twee' });
+        velden.forEach(function (v, j) {
+          var inv;
+          if (soorten[j] === 'plaats') { inv = el('select', { change: function () { r[v] = inv.value; bewaar(st); } }, opties(C.plaatsen, '(kies)')); }
+          else if (soorten[j] === 'reden') { inv = el('select', { change: function () { r[v] = inv.value; bewaar(st); } }, opties(C.redenen, '(kies)')); }
+          else { inv = el('input', { type: 'text', inputmode: soorten[j] === 'getal' ? 'numeric' : 'text', input: function () { r[v] = inv.value; bewaar(st); } }); }
+          inv.value = r[v] || '';
+          var veld = el('div', {}, [el('label', { tekst: kopjes[j] }), inv]);
+          if (soorten[j] === 'plaats' || soorten[j] === 'reden') rij.appendChild(veld); else twee.appendChild(veld);
+        });
+        rij.insertBefore(twee, rij.firstChild);
+        rij.appendChild(knop('Rij verwijderen', 'klein licht', function () { s[sleutel].splice(i, 1); bewaar(st); teken(); }));
+        lijst.appendChild(rij);
+      });
+    }
+    teken(); doos.appendChild(lijst);
+    doos.appendChild(knop('+ Rij toevoegen', 'klein licht', function () { var r = {}; velden.forEach(function (v) { r[v] = ''; }); s[sleutel].push(r); bewaar(st); teken(); }));
+    return doos;
+  }
+  function tekstVeld(titel, sleutel, groot) {
+    var inv = groot ? el('textarea', { rows: '4', input: function () { st.s[sleutel] = inv.value; bewaar(st); } }) : el('input', { type: 'text', input: function () { st.s[sleutel] = inv.value; bewaar(st); } });
+    inv.value = st.s[sleutel] || ''; return el('div', {}, [el('label', { tekst: titel }), inv]);
+  }
+  function formScherm() {
+    var s = st.s; sub.textContent = nl(new Date()) + ' - melding';
+    var jn = el('select', { change: function () { s.vertraging_ja = jn.value === 'ja'; bewaar(st); formScherm(); } }, [el('option', { value: 'nee', tekst: 'Nee, geen vertraging' }), el('option', { value: 'ja', tekst: 'Ja, er was vertraging' })]);
+    jn.value = s.vertraging_ja ? 'ja' : 'nee';
+    var delen = [
+      keuzeBlok('ReTiBo', C.retibo, s.retibo, function (x) { s.retibo = x; bewaar(st); }),
+      keuzeBlok('Radio', C.radio, s.radio, function (x) { s.radio = x; bewaar(st); }),
+      el('div', { class: 'kaart' }, [tekstVeld('Opmerking over de apparatuur', 'defect_opm', false)]),
+      el('div', { class: 'kaart' }, [el('h2', { tekst: 'Vertragingen' }), jn])
+    ];
+    if (s.vertraging_ja) {
+      delen.push(rijenBlok('Welke ritten?', 'vertraging', KOLOM.vertraging, ['Lijnnr.', 'Ritnr', 'Min. bij vertrek', 'Min. bij aankomst', 'Plaats waar de vertraging begon', 'Reden'], ['getal', 'getal', 'getal', 'getal', 'plaats', 'reden']));
+      delen.push(el('div', { class: 'kaart' }, [tekstVeld('Vertraging bij einde dienst (minuten)', 'einde_dienst', false)]));
+    }
+    delen.push(rijenBlok('Overbezetting', 'overbezetting', KOLOM.overbezetting, ['Lijnnr.', 'Ritnr', 'Reizigers in AB', 'Reizigers laten staan', 'Vanaf (plaats)', 'Reden'], ['getal', 'getal', 'getal', 'getal', 'plaats', 'reden']));
+    delen.push(rijenBlok('Afgeschafte rit', 'afgeschaft', KOLOM.afgeschaft, ['Lijnnr.', 'Ritnr', 'Van', 'Tot', 'Vanaf (plaats)', 'Reden'], ['getal', 'getal', 'tekst', 'tekst', 'plaats', 'reden']));
+    delen.push(rijenBlok('Niet verzekerde aansluitingen', 'aansluitingen', KOLOM.aansluitingen, ['Lijnnr.', 'Ritnr', 'Om', 'Met lijn', 'Plaats', 'Reden'], ['getal', 'getal', 'tekst', 'getal', 'plaats', 'reden']));
+    delen.push(el('div', { class: 'kaart' }, [el('h2', { tekst: 'Panne voertuig' }), tekstVeld('Wat is er gebeurd?', 'panne', true), tekstVeld('Vervangbus (kenteken, als je een andere bus kreeg)', 'vervangbus', false)]));
+    delen.push(el('div', { class: 'kaart' }, [tekstVeld('Diverse opmerkingen', 'opmerking', true)]));
+    delen.push(knop('Verstuur dagverslag', '', function () {
+      verstuur(isOk(s) ? 'ok' : 'rapport');
+    }));
+    delen.push(knop('Terug', 'licht', startScherm));
+    toon(delen);
+  }
+  function verstuur(type) {
+    var p = bouwPayload(guid, type, st.s, new Date()), m = maakMail(C, p);
+    if (!C.mail) return toon([melding('Er is nog geen mailadres ingesteld in deze pagina. Verwittig de planner.', 'let')]);
+    st.wacht = { t: type, p: p }; bewaar(st);
+    toon([
+      melding(type === 'ok' ? 'Je mailprogramma opent nu. Druk daar op VERSTUUR.' : (type === 'intrekking' ? 'Je mailprogramma opent nu. Druk daar op VERSTUUR om de melding in te trekken.' : 'Je mailprogramma opent nu met je dagverslag. Druk daar op VERSTUUR.'), 'info'),
+      el('a', { class: 'knop', href: m.url, tekst: 'Mail openen', style: 'text-decoration:none;text-align:center' }),
+      knop('Ja, ik heb het verstuurd', 'ok', function () { st.verstuurd = { t: type, tijd: p.verzonden }; if (type === 'intrekking') { st.verstuurd = null; st.s = leegState(); } delete st.wacht; bewaar(st); startScherm(); }),
+      knop('Nee, terug', 'licht', function () { delete st.wacht; bewaar(st); startScherm(); })
+    ]);
+    setTimeout(function () { location.href = m.url; }, 300);
+  }
+  function klaarScherm() {
+    var v = st.verstuurd, kan = magOngedaan(v.tijd, new Date()), delen = [melding('Verstuurd op ' + v.tijd.slice(8, 10) + '/' + v.tijd.slice(5, 7) + ' om ' + v.tijd.slice(11, 16) + ' (' + (v.t === 'ok' ? 'alles OK' : 'met meldingen') + '). Dank je!', 'goed')];
+    sub.textContent = nl(new Date());
+    if (kan) delen.push(el('div', { class: 'kaart' }, [el('p', { class: 'grijs', tekst: 'Fout gedaan? Je kan dit alleen vandaag nog ongedaan maken (denk aan een gebroken dienst).' })]), knop('Ongedaan maken', 'rood', function () { if (confirm('Dagverslag intrekken?')) verstuur('intrekking'); }));
+    else delen.push(melding('Ongedaan maken kan alleen op de dag zelf.', 'info'));
+    toon(delen);
+  }
+  startScherm();
+})(typeof window !== 'undefined' ? window : (typeof globalThis !== 'undefined' ? globalThis : this));
