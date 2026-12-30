@@ -9,6 +9,17 @@
     var m = /[#&?]g=([^&]+)/.exec(h || '');
     return m && GUID.test(decodeURIComponent(m[1])) ? decodeURIComponent(m[1]).toLowerCase() : null;
   }
+  function parseDag(h) {                        // versie 199: '#g=..&d=2027-01-04' -> '2027-01-04' of null (oudere links hebben geen datum: dan beslist alleen Busplanning)
+    var m = /[#&?]d=(\d{4}-\d{2}-\d{2})/.exec(h || ''); return m ? m[1] : null;
+  }
+  function dagTot(dag, n) { return datum(new Date(parseInt(dag.slice(0, 4), 10), parseInt(dag.slice(5, 7), 10) - 1, parseInt(dag.slice(8, 10), 10) + n)); }
+  function dagStatus(dag, nu, n) {               // versie 200: 'vroeg' (voor de dag), 'ok' (de dag zelf tot en met n dagen erna, standaard 5), 'laat'; zonder datum in de link altijd 'ok'
+    if (!dag) return 'ok';
+    var v = datum(nu || new Date());
+    if (v < dag) return 'vroeg';
+    return v > dagTot(dag, n == null ? 5 : n) ? 'laat' : 'ok';
+  }
+  function dagOk(dag, nu, n) { return dagStatus(dag, nu, n) === 'ok'; }
   function parseRitten(h) {                     // versie 190: '#g=..&r=<loop>:<lijn>.<rit>.<min>_..~<loop>:..' -> [{loop, ritten:[{lijn, rit, min}]}]; [] als er niets (geldigs) staat
     var m = /[#&?]r=([^&]*)/.exec(h || ''), uit = [];
     if (!m) return uit;
@@ -22,6 +33,25 @@
       });
       if (ritten.length) uit.push({ loop: deel.slice(0, i).replace(/[^0-9A-Za-z-]/g, ''), ritten: ritten });
     });
+    return uit;
+  }
+  function parsePlaatsen(j) {                   // versie 193: plaatsen.json = { '4160': { g: [gemeenten], h: ['Gemeente - halte', ...] } }; rommel wordt genegeerd
+    var uit = {};
+    if (!j || typeof j !== 'object' || Array.isArray(j)) return uit;
+    Object.keys(j).forEach(function (l) {
+      var x = j[l]; if (!/^\d{3,5}$/.test(l) || !x || typeof x !== 'object') return;
+      var f = function (a) { return Array.isArray(a) ? a.filter(function (s) { return typeof s === 'string' && s.trim(); }).slice(0, 200) : []; };
+      var g = f(x.g), h = f(x.h); if (g.length || h.length) uit[l] = { g: g, h: h };
+    });
+    return uit;
+  }
+  function plaatsGroepen(pl, lijn, huidig) {    // [{label, items}] voor de keuzelijst Plaats: eerst wat op deze lijn ligt, daarna de vaste lijst; een al gekozen/getypte waarde blijft altijd zichtbaar
+    var l = String(lijn || '').replace(/\D/g, ''), x = pl && pl[l], uit = [], gezien = {};
+    function neem(lijst) { return lijst.filter(function (s) { if (gezien[s]) return false; gezien[s] = true; return true; }); }
+    if (x) { var g = neem(x.g), h = neem(x.h); if (g.length) uit.push({ label: 'Gemeenten op lijn ' + l, items: g }); if (h.length) uit.push({ label: 'Haltes op lijn ' + l, items: h }); }
+    var rest = neem((root.CONFIG && root.CONFIG.plaatsen) || []);
+    if (rest.length) uit.push({ label: x ? 'Overige plaatsen' : 'Plaatsen', items: rest });
+    if (huidig && !gezien[huidig]) uit.unshift({ label: 'Gekozen', items: [huidig] });
     return uit;
   }
   function platteRitten(groepen) {              // alle ritten achter elkaar, in de volgorde van de lopen
@@ -49,7 +79,7 @@
   function nl(d) { return pad(d.getDate()) + '/' + pad(d.getMonth() + 1) + '/' + d.getFullYear(); }
 
   function leegState() {
-    return { retibo: '', radio: '', defect_opm: '', vertraging_ja: false, vertraging: [], einde_dienst: '', overbezetting: [], afgeschaft: [], aansluitingen: [], panne: '', vervangbus: '', opmerking: '' };
+    return { retibo: [], radio: '', defect_opm: '', vertraging_ja: false, vertraging: [], einde_dienst: '', overbezetting: [], afgeschaft: [], aansluitingen: [], panne: '', vervangbus: '', opmerking: '' };
   }
   function schoon(rijen, velden) {              // lege rijen weg, tekst getrimd
     return (rijen || []).map(function (r) { var o = {}, leeg = true; velden.forEach(function (v) { o[v] = String(r[v] == null ? '' : r[v]).trim(); if (o[v]) leeg = false; }); return leeg ? null : o; }).filter(Boolean);
@@ -60,11 +90,11 @@
   };
   function isOk(s) {                            // niets ingevuld = alles OK
     var p = bouwInhoud(s);
-    return !p.retibo && !p.radio && !p.defect_opm && !p.vertraging.length && !p.einde_dienst && !p.overbezetting.length && !p.afgeschaft.length && !p.aansluitingen.length && !p.panne && !p.opmerking;
+    return !p.retibo.length && !p.radio && !p.defect_opm && !p.vertraging.length && !p.einde_dienst && !p.overbezetting.length && !p.afgeschaft.length && !p.aansluitingen.length && !p.panne && !p.opmerking;
   }
   function bouwInhoud(s) {
     return {
-      retibo: s.retibo || '', radio: s.radio || '', defect_opm: String(s.defect_opm || '').trim(),
+      retibo: Array.isArray(s.retibo) ? s.retibo.slice() : (s.retibo ? [s.retibo] : []), radio: s.radio || '', defect_opm: String(s.defect_opm || '').trim(),
       vertraging: s.vertraging_ja === false ? [] : schoon(s.vertraging, KOLOM.vertraging), einde_dienst: s.vertraging_ja === false ? '' : String(s.einde_dienst || '').trim(),
       overbezetting: schoon(s.overbezetting, KOLOM.overbezetting), afgeschaft: schoon(s.afgeschaft, KOLOM.afgeschaft), aansluitingen: schoon(s.aansluitingen, KOLOM.aansluitingen),
       panne: String(s.panne || '').trim(), vervangbus: String(s.vervangbus || '').trim(), opmerking: String(s.opmerking || '').trim()
@@ -82,7 +112,7 @@
     if (p.t === 'ok') return ['Dagverslag: alles OK, geen bijzonderheden.'];
     if (p.t === 'intrekking') return ['Dagverslag: eerdere melding INGETROKKEN door de chauffeur.'];
     var t = ['Dagverslag met meldingen.'];
-    if (p.retibo) t.push('ReTiBo: ' + p.retibo);
+    if (p.retibo && p.retibo.length) t.push('ReTiBo: ' + (Array.isArray(p.retibo) ? p.retibo.join(', ') : p.retibo));
     if (p.radio) t.push('Radio: ' + p.radio);
     if (p.defect_opm) t.push('Opmerking defecten: ' + p.defect_opm);
     if (p.vertraging && p.vertraging.length) { t.push('Vertragingen:'); t = t.concat(regels(p.vertraging, KOLOM.vertraging, ['lijn', 'rit', 'min bij vertrek', 'min bij aankomst', 'plaats', 'reden'])); }
@@ -109,7 +139,7 @@
   }
 
   var api = { parseHash: parseHash, b64url: b64url, unb64url: unb64url, leegState: leegState, isOk: isOk, bouwInhoud: bouwInhoud, bouwPayload: bouwPayload, samenvatting: samenvatting, maakMail: maakMail,
-              leesPayload: leesPayload, magOngedaan: magOngedaan, parseRitten: parseRitten, platteRitten: platteRitten, ritTekst: ritTekst, sorteerOpRitten: sorteerOpRitten, datum: datum, tijdstip: tijdstip, nl: nl, KOLOM: KOLOM };
+              leesPayload: leesPayload, magOngedaan: magOngedaan, parsePlaatsen: parsePlaatsen, plaatsGroepen: plaatsGroepen, parseRitten: parseRitten, parseDag: parseDag, dagOk: dagOk, dagStatus: dagStatus, dagTot: dagTot, platteRitten: platteRitten, ritTekst: ritTekst, sorteerOpRitten: sorteerOpRitten, datum: datum, tijdstip: tijdstip, nl: nl, KOLOM: KOLOM };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   root.DV = api;
 
@@ -117,12 +147,27 @@
   if (typeof document === 'undefined') return;
   var C = root.CONFIG || { mail: '', retibo: [], radio: [], redenen: [], plaatsen: [] };
   var guid = parseHash(location.hash);
+  var DAG = parseDag(location.hash);                                                      // versie 199
+  var DAGENNA = (C.dagen_na != null && !isNaN(parseInt(C.dagen_na, 10))) ? parseInt(C.dagen_na, 10) : 5;      // versie 200: zelfde venster als Busplanning (config.js)
+  var PL = {};                                                                           // versie 193: plaatsen per lijn (plaatsen.json, gemaakt door Busplanning uit De Lijn Kern Open Data)
+  try { if (typeof fetch === 'function') fetch('plaatsen.json').then(function (r) { return r.ok ? r.json() : {}; }).then(function (j) { PL = parsePlaatsen(j); }).catch(function () {}); } catch (e) {}
+  function vulPlaats(sel, lijn, huidig) {
+    while (sel.firstChild) sel.removeChild(sel.firstChild);
+    sel.appendChild(el('option', { value: '', tekst: '(kies)' }));
+    plaatsGroepen(PL, lijn, huidig).forEach(function (g) {
+      var og = el('optgroup', { label: g.label });
+      g.items.forEach(function (s) { og.appendChild(el('option', { value: s, tekst: s })); });
+      sel.appendChild(og);
+    });
+    sel.value = huidig || '';
+  }
   var RITGROEPEN = parseRitten(location.hash), RITTEN = platteRitten(RITGROEPEN);      // versie 190: de ritten van jouw dienst (zitten in de link)
   var app = document.getElementById('app'), sub = document.getElementById('sub');
   var SLEUTEL = 'dagverslag:' + (guid || 'geen');
   function laad() { try { return JSON.parse(localStorage.getItem(SLEUTEL) || '{}'); } catch (e) { return {}; } }
   function bewaar(o) { try { localStorage.setItem(SLEUTEL, JSON.stringify(o)); } catch (e) {} }
   var st = laad(); if (!st.s) st.s = leegState();
+  if (!Array.isArray(st.s.retibo)) st.s.retibo = st.s.retibo ? [st.s.retibo] : [];                       // versie 200: een bewaard concept met een enkele keuze
   function el(tag, att, kinderen) {
     var e = document.createElement(tag); att = att || {};
     Object.keys(att).forEach(function (k) { if (k === 'tekst') e.textContent = att[k]; else if (k === 'klik') e.addEventListener('click', att[k]); else if (k === 'input') e.addEventListener('input', att[k]); else if (k === 'change') e.addEventListener('change', att[k]); else e.setAttribute(k, att[k]); });
@@ -138,8 +183,13 @@
     sub.textContent = nl(new Date());
     if (!guid) return toon([melding('Open deze pagina via de link in je agenda (de afspraak van je dienst). Zonder die link weet ik niet voor welke dienst het dagverslag is.', 'let')]);
     if (st.verstuurd && st.verstuurd.t !== 'intrekking') return klaarScherm();
+    var ds_ = dagStatus(DAG, new Date(), DAGENNA);                                       // versie 200
+    if (ds_ !== 'ok') {
+      var dd_ = DAG.slice(8, 10) + '/' + DAG.slice(5, 7) + '/' + DAG.slice(0, 4), tot_ = dagTot(DAG, DAGENNA);
+      return toon([melding(ds_ === 'vroeg' ? 'Dit dagverslag is voor ' + dd_ + '. Je kan het pas vanaf die dag invullen.' : 'Dit dagverslag was voor ' + dd_ + '. Indienen kon tot en met ' + tot_.slice(8, 10) + '/' + tot_.slice(5, 7) + '/' + tot_.slice(0, 4) + '; het is nu te laat. Verwittig de planner.', 'let')]);
+    }
     toon([
-      el('div', { class: 'kaart' }, [el('h2', { tekst: 'Dagverslag van vandaag' }), el('p', { class: 'grijs', tekst: 'Reed je zonder problemen of vertraging? Druk dan op de groene knop.' })]),
+      el('div', { class: 'kaart' }, [el('h2', { tekst: DAG && DAG !== datum(new Date()) ? 'Dagverslag van ' + DAG.slice(8, 10) + '/' + DAG.slice(5, 7) : 'Dagverslag van vandaag' }), el('p', { class: 'grijs', tekst: 'Reed je zonder problemen of vertraging? Druk dan op de groene knop.' })]),
       knop('ALLES OK', 'ok', function () { verstuur('ok'); }),
       knop('Ik heb iets te melden', 'licht', formScherm)
     ]);
@@ -152,18 +202,31 @@
     });
     return el('div', { class: 'kaart keuze' }, [el('h2', { tekst: titel })].concat(rijen));
   }
+  function vinkBlok(titel, lijst, waarden, zet) {   // versie 200: vinkjes, meerdere tegelijk; niets aangevinkt = geen probleem
+    var gekozen = (waarden || []).slice(), rijen = [];
+    lijst.forEach(function (x) {
+      var i = el('input', { type: 'checkbox', change: function () {
+        gekozen = gekozen.filter(function (g) { return g !== x; });
+        if (i.checked) gekozen.push(x);
+        zet(lijst.filter(function (l) { return gekozen.indexOf(l) >= 0; }));
+      } });
+      if (gekozen.indexOf(x) >= 0) i.checked = true;
+      rijen.push(el('label', {}, [i, document.createTextNode(x)]));
+    });
+    return el('div', { class: 'kaart keuze' }, [el('h2', { tekst: titel }), el('p', { class: 'grijs', tekst: 'Niets aangevinkt = geen probleem. Vink alles aan wat van toepassing is.' })].concat(rijen));
+  }
   function rijenBlok(titel, sleutel, velden, kopjes, soorten) {
     var s = st.s, doos = el('div', { class: 'kaart' }, [el('h2', { tekst: titel })]), lijst = el('div');
     function teken() {
       while (lijst.firstChild) lijst.removeChild(lijst.firstChild);
       s[sleutel].forEach(function (r, i) {
-        var rij = el('div', { class: 'rij' }), twee = el('div', { class: 'twee' });
+        var rij = el('div', { class: 'rij' }), twee = el('div', { class: 'twee' }), plaatsSel = null;
         velden.forEach(function (v, j) {
           var inv;
-          if (soorten[j] === 'plaats') { inv = el('select', { change: function () { r[v] = inv.value; bewaar(st); } }, opties(C.plaatsen, '(kies)')); }
+          if (soorten[j] === 'plaats') { inv = el('select', { change: function () { r[v] = inv.value; bewaar(st); } }); plaatsSel = inv; vulPlaats(inv, r.lijn, r[v]); }
           else if (soorten[j] === 'reden') { inv = el('select', { change: function () { r[v] = inv.value; bewaar(st); } }, opties(C.redenen, '(kies)')); }
-          else { inv = el('input', { type: 'text', inputmode: soorten[j] === 'getal' ? 'numeric' : 'text', input: function () { r[v] = inv.value; bewaar(st); } }); }
-          inv.value = r[v] || '';
+          else { inv = el('input', { type: 'text', inputmode: soorten[j] === 'getal' ? 'numeric' : 'text', input: function () { r[v] = inv.value; bewaar(st); if (v === 'lijn' && plaatsSel) vulPlaats(plaatsSel, inv.value, r.plaats); } }); }
+          if (soorten[j] !== 'plaats') inv.value = r[v] || '';
           var veld = el('div', {}, [el('label', { tekst: kopjes[j] }), inv]);
           if (soorten[j] === 'plaats' || soorten[j] === 'reden') rij.appendChild(veld); else twee.appendChild(veld);
         });
@@ -203,7 +266,7 @@
     var jn = el('select', { change: function () { s.vertraging_ja = jn.value === 'ja'; bewaar(st); formScherm(); } }, [el('option', { value: 'nee', tekst: 'Nee, geen vertraging' }), el('option', { value: 'ja', tekst: 'Ja, er was vertraging' })]);
     jn.value = s.vertraging_ja ? 'ja' : 'nee';
     var delen = [
-      keuzeBlok('ReTiBo', C.retibo, s.retibo, function (x) { s.retibo = x; bewaar(st); }),
+      vinkBlok('ReTiBo', C.retibo, s.retibo, function (lijst) { s.retibo = lijst; bewaar(st); }),
       keuzeBlok('Radio', C.radio, s.radio, function (x) { s.radio = x; bewaar(st); }),
       el('div', { class: 'kaart' }, [tekstVeld('Opmerking over de apparatuur', 'defect_opm', false)]),
       el('div', { class: 'kaart' }, [el('h2', { tekst: 'Vertragingen' }), jn])
@@ -224,6 +287,7 @@
     toon(delen);
   }
   function verstuur(type) {
+    if (!dagOk(DAG, new Date(), DAGENNA)) return startScherm();                       // versie 200
     var p = bouwPayload(guid, type, st.s, new Date()), m = maakMail(C, p);
     if (!C.mail) return toon([melding('Er is nog geen mailadres ingesteld in deze pagina. Verwittig de planner.', 'let')]);
     st.wacht = { t: type, p: p }; bewaar(st);
@@ -244,3 +308,6 @@
   }
   startScherm();
 })(typeof window !== 'undefined' ? window : (typeof globalThis !== 'undefined' ? globalThis : this));
+/* patch 199 toegepast (versie 199) */
+
+/* patch 200 toegepast (versie 200) */
