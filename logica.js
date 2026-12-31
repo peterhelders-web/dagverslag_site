@@ -79,7 +79,7 @@
   function nl(d) { return pad(d.getDate()) + '/' + pad(d.getMonth() + 1) + '/' + d.getFullYear(); }
 
   function leegState() {
-    return { retibo: [], radio: '', defect_opm: '', vertraging_ja: false, vertraging: [], einde_dienst: '', overbezetting: [], afgeschaft: [], aansluitingen: [], panne: '', vervangbus: '', opmerking: '' };
+    return { retibo: [], radio: [], defect_opm: '', vertraging_ja: false, vertraging: [], einde_dienst: '', overbezetting: [], afgeschaft: [], aansluitingen: [], panne: '', vervangbus: '', opmerking: '', techniek: [], techniek_opm: '' };
   }
   function schoon(rijen, velden) {              // lege rijen weg, tekst getrimd
     return (rijen || []).map(function (r) { var o = {}, leeg = true; velden.forEach(function (v) { o[v] = String(r[v] == null ? '' : r[v]).trim(); if (o[v]) leeg = false; }); return leeg ? null : o; }).filter(Boolean);
@@ -90,20 +90,26 @@
   };
   function isOk(s) {                            // niets ingevuld = alles OK
     var p = bouwInhoud(s);
-    return !p.retibo.length && !p.radio && !p.defect_opm && !p.vertraging.length && !p.einde_dienst && !p.overbezetting.length && !p.afgeschaft.length && !p.aansluitingen.length && !p.panne && !p.opmerking;
+    return !p.retibo.length && !p.radio.length && !p.defect_opm && !p.vertraging.length && !p.einde_dienst && !p.overbezetting.length && !p.afgeschaft.length && !p.aansluitingen.length && !p.panne && !p.opmerking && !(p.techniek && p.techniek.length) && !p.techniek_opm;
   }
   function bouwInhoud(s) {
     return {
-      retibo: Array.isArray(s.retibo) ? s.retibo.slice() : (s.retibo ? [s.retibo] : []), radio: s.radio || '', defect_opm: String(s.defect_opm || '').trim(),
+      retibo: Array.isArray(s.retibo) ? s.retibo.slice() : (s.retibo ? [s.retibo] : []), radio: Array.isArray(s.radio) ? s.radio.slice() : (s.radio ? [s.radio] : []), defect_opm: String(s.defect_opm || '').trim(),
       vertraging: s.vertraging_ja === false ? [] : schoon(s.vertraging, KOLOM.vertraging), einde_dienst: s.vertraging_ja === false ? '' : String(s.einde_dienst || '').trim(),
       overbezetting: schoon(s.overbezetting, KOLOM.overbezetting), afgeschaft: schoon(s.afgeschaft, KOLOM.afgeschaft), aansluitingen: schoon(s.aansluitingen, KOLOM.aansluitingen),
-      panne: String(s.panne || '').trim(), vervangbus: String(s.vervangbus || '').trim(), opmerking: String(s.opmerking || '').trim()
+      panne: String(s.panne || '').trim(), vervangbus: String(s.vervangbus || '').trim(), opmerking: String(s.opmerking || '').trim(),
+      techniek: Array.isArray(s.techniek) ? s.techniek.filter(function (c) { return typeof c === 'string' && c; }) : [], techniek_opm: String(s.techniek_opm || '').trim()
     };
   }
   function bouwPayload(guid, type, s, nu) {     // type: 'ok' | 'rapport' | 'intrekking'
     var p = { v: 1, schema: SCHEMA, g: guid, t: type, verzonden: tijdstip(nu || new Date()) };
     if (type === 'rapport') { var i = bouwInhoud(s); for (var k in i) p[k] = i[k]; }
     return p;
+  }
+  function techNaam(c) {                        // versie 209: code van een voorvalsoort -> leesbare naam (uit config.js); anders de code zelf
+    var l = (root.CONFIG && root.CONFIG.techniek) || [];
+    for (var i = 0; i < l.length; i++) if (l[i].c === c) return l[i].n;
+    return c;
   }
   function regels(rijen, velden, namen) {
     return rijen.map(function (r) { return '  - ' + velden.map(function (v, i) { return r[v] ? namen[i] + ' ' + r[v] : ''; }).filter(Boolean).join(', '); });
@@ -113,13 +119,15 @@
     if (p.t === 'intrekking') return ['Dagverslag: eerdere melding INGETROKKEN door de chauffeur.'];
     var t = ['Dagverslag met meldingen.'];
     if (p.retibo && p.retibo.length) t.push('ReTiBo: ' + (Array.isArray(p.retibo) ? p.retibo.join(', ') : p.retibo));
-    if (p.radio) t.push('Radio: ' + p.radio);
+    if (p.radio && p.radio.length) t.push('Radio: ' + (Array.isArray(p.radio) ? p.radio.join(', ') : p.radio));
     if (p.defect_opm) t.push('Opmerking defecten: ' + p.defect_opm);
     if (p.vertraging && p.vertraging.length) { t.push('Vertragingen:'); t = t.concat(regels(p.vertraging, KOLOM.vertraging, ['lijn', 'rit', 'min bij vertrek', 'min bij aankomst', 'plaats', 'reden'])); }
     if (p.einde_dienst) t.push('Vertraging bij einde dienst: ' + p.einde_dienst);
     if (p.overbezetting && p.overbezetting.length) { t.push('Overbezetting:'); t = t.concat(regels(p.overbezetting, KOLOM.overbezetting, ['lijn', 'rit', 'reizigers in AB', 'laten staan', 'plaats', 'reden'])); }
     if (p.afgeschaft && p.afgeschaft.length) { t.push('Afgeschafte rit:'); t = t.concat(regels(p.afgeschaft, KOLOM.afgeschaft, ['lijn', 'rit', 'van', 'tot', 'plaats', 'reden'])); }
     if (p.aansluitingen && p.aansluitingen.length) { t.push('Niet verzekerde aansluitingen:'); t = t.concat(regels(p.aansluitingen, KOLOM.aansluitingen, ['lijn', 'rit', 'om', 'met lijn', 'plaats', 'reden'])); }
+    if (p.techniek && p.techniek.length) t.push('Techniek voertuig: ' + p.techniek.map(techNaam).join(', '));
+    if (p.techniek_opm) t.push('Toelichting techniek: ' + p.techniek_opm);
     if (p.panne) t.push('Panne voertuig: ' + p.panne + (p.vervangbus ? ' (vervangbus ' + p.vervangbus + ')' : ''));
     if (p.opmerking) t.push('Opmerkingen: ' + p.opmerking);
     return t;
@@ -138,7 +146,7 @@
     return !!verzondenIso && String(verzondenIso).slice(0, 10) === datum(nu || new Date());
   }
 
-  var api = { parseHash: parseHash, b64url: b64url, unb64url: unb64url, leegState: leegState, isOk: isOk, bouwInhoud: bouwInhoud, bouwPayload: bouwPayload, samenvatting: samenvatting, maakMail: maakMail,
+  var api = { techNaam: techNaam, parseHash: parseHash, b64url: b64url, unb64url: unb64url, leegState: leegState, isOk: isOk, bouwInhoud: bouwInhoud, bouwPayload: bouwPayload, samenvatting: samenvatting, maakMail: maakMail,
               leesPayload: leesPayload, magOngedaan: magOngedaan, parsePlaatsen: parsePlaatsen, plaatsGroepen: plaatsGroepen, parseRitten: parseRitten, parseDag: parseDag, dagOk: dagOk, dagStatus: dagStatus, dagTot: dagTot, platteRitten: platteRitten, ritTekst: ritTekst, sorteerOpRitten: sorteerOpRitten, datum: datum, tijdstip: tijdstip, nl: nl, KOLOM: KOLOM };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   root.DV = api;
@@ -167,6 +175,8 @@
   function laad() { try { return JSON.parse(localStorage.getItem(SLEUTEL) || '{}'); } catch (e) { return {}; } }
   function bewaar(o) { try { localStorage.setItem(SLEUTEL, JSON.stringify(o)); } catch (e) {} }
   var st = laad(); if (!st.s) st.s = leegState();
+  if (!Array.isArray(st.s.techniek)) st.s.techniek = []; if (typeof st.s.techniek_opm !== 'string') st.s.techniek_opm = '';                     // versie 209
+  if (!Array.isArray(st.s.radio)) st.s.radio = st.s.radio ? [st.s.radio] : [];                                          // versie 210: Radio = vinkjes
   if (!Array.isArray(st.s.retibo)) st.s.retibo = st.s.retibo ? [st.s.retibo] : [];                       // versie 200: een bewaard concept met een enkele keuze
   function el(tag, att, kinderen) {
     var e = document.createElement(tag); att = att || {};
@@ -261,13 +271,32 @@
     var inv = groot ? el('textarea', { rows: '4', input: function () { st.s[sleutel] = inv.value; bewaar(st); } }) : el('input', { type: 'text', input: function () { st.s[sleutel] = inv.value; bewaar(st); } });
     inv.value = st.s[sleutel] || ''; return el('div', {}, [el('label', { tekst: titel }), inv]);
   }
+  function techniekBlok() {                      // versie 209: voorvalsoorten uit Technisch, Elektrisch en Schade, per rubriek; elke aangevinkte soort wordt een voorval op de bus
+    var s = st.s, lijst = C.techniek || [], doos = el('div', { class: 'kaart' }, [el('h2', { tekst: 'Techniek voertuig' })]);
+    if (lijst.length) {
+      var keuze = el('div', { class: 'keuze' }, [el('p', { class: 'grijs', tekst: 'Vink aan wat er technisch of aan schade mis is met de bus. Dit gaat naar de garage. Niets aangevinkt = niets te melden.' })]), groep = null;
+      lijst.forEach(function (x) {
+        if (x.g !== groep) { groep = x.g; keuze.appendChild(el('p', { class: 'grijs', tekst: groep, style: 'font-weight:700;margin:10px 0 2px' })); }
+        var i = el('input', { type: 'checkbox', change: function () {
+          s.techniek = s.techniek.filter(function (c) { return c !== x.c; });
+          if (i.checked) s.techniek.push(x.c);
+          bewaar(st);
+        } });
+        if (s.techniek.indexOf(x.c) >= 0) i.checked = true;
+        keuze.appendChild(el('label', {}, [i, document.createTextNode(x.n)]));
+      });
+      doos.appendChild(keuze);
+    }
+    doos.appendChild(tekstVeld(lijst.length ? 'Toelichting techniek (optioneel)' : 'Wat is er technisch mis met de bus?', 'techniek_opm', true));
+    return doos;
+  }
   function formScherm() {
     var s = st.s; sub.textContent = nl(new Date()) + ' - melding';
     var jn = el('select', { change: function () { s.vertraging_ja = jn.value === 'ja'; bewaar(st); formScherm(); } }, [el('option', { value: 'nee', tekst: 'Nee, geen vertraging' }), el('option', { value: 'ja', tekst: 'Ja, er was vertraging' })]);
     jn.value = s.vertraging_ja ? 'ja' : 'nee';
     var delen = [
       vinkBlok('ReTiBo', C.retibo, s.retibo, function (lijst) { s.retibo = lijst; bewaar(st); }),
-      keuzeBlok('Radio', C.radio, s.radio, function (x) { s.radio = x; bewaar(st); }),
+      vinkBlok('Radio', C.radio, s.radio, function (lijst) { s.radio = lijst; bewaar(st); }),
       el('div', { class: 'kaart' }, [tekstVeld('Opmerking over de apparatuur', 'defect_opm', false)]),
       el('div', { class: 'kaart' }, [el('h2', { tekst: 'Vertragingen' }), jn])
     ];
@@ -278,6 +307,7 @@
     delen.push(rijenBlok('Overbezetting', 'overbezetting', KOLOM.overbezetting, ['Lijnnr.', 'Ritnr', 'Reizigers in AB', 'Reizigers laten staan', 'Vanaf (plaats)', 'Reden'], ['getal', 'getal', 'getal', 'getal', 'plaats', 'reden']));
     delen.push(rijenBlok('Afgeschafte rit', 'afgeschaft', KOLOM.afgeschaft, ['Lijnnr.', 'Ritnr', 'Van', 'Tot', 'Vanaf (plaats)', 'Reden'], ['getal', 'getal', 'tekst', 'tekst', 'plaats', 'reden']));
     delen.push(rijenBlok('Niet verzekerde aansluitingen', 'aansluitingen', KOLOM.aansluitingen, ['Lijnnr.', 'Ritnr', 'Om', 'Met lijn', 'Plaats', 'Reden'], ['getal', 'getal', 'tekst', 'getal', 'plaats', 'reden']));
+    delen.push(techniekBlok());
     delen.push(el('div', { class: 'kaart' }, [el('h2', { tekst: 'Panne voertuig' }), tekstVeld('Wat is er gebeurd?', 'panne', true), tekstVeld('Vervangbus (kenteken, als je een andere bus kreeg)', 'vervangbus', false)]));
     delen.push(el('div', { class: 'kaart' }, [tekstVeld('Diverse opmerkingen', 'opmerking', true)]));
     delen.push(knop('Verstuur dagverslag', '', function () {
@@ -311,3 +341,5 @@
 /* patch 199 toegepast (versie 199) */
 
 /* patch 200 toegepast (versie 200) */
+/* patch 209 toegepast (versie 209) */
+/* patch 210 toegepast (versie 210) */
